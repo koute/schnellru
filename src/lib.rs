@@ -600,9 +600,7 @@ where
     where
         T: Hash + ?Sized,
     {
-        let mut hasher = self.hasher.build_hasher();
-        key.hash(&mut hasher);
-        hasher.finish()
+        self.hasher.hash_one(key)
     }
 
     /// Returns a reference to the value for a given key and promotes that element to be the most
@@ -636,7 +634,7 @@ where
     #[inline]
     pub fn get_or_insert<'a>(
         &mut self,
-        key: (impl Into<L::KeyToInsert<'a>> + Hash + PartialEq<K> + ?Sized),
+        key: impl Into<L::KeyToInsert<'a>> + Hash + PartialEq<K>,
         get: impl FnOnce() -> V,
     ) -> Option<&mut V>
     where
@@ -652,7 +650,7 @@ where
     #[inline]
     pub fn get_or_insert_fallible<'a, E>(
         &mut self,
-        key: (impl Into<L::KeyToInsert<'a>> + Hash + PartialEq<K> + ?Sized),
+        key: impl Into<L::KeyToInsert<'a>> + Hash + PartialEq<K>,
         get: impl FnOnce() -> Result<V, E>,
     ) -> Result<Option<&mut V>, E>
     where
@@ -823,7 +821,7 @@ where
         // SAFETY: Map is not empty so at least one bucket must exist.
         let mut oldest_entry = unsafe {
             let oldest_bucket = self.map.bucket(self.oldest.into_usize());
-            self.map.remove(oldest_bucket)
+            self.map.remove(oldest_bucket).0
         };
         debug_assert_eq!(oldest_entry.older, L::LinkType::MAX);
 
@@ -870,7 +868,7 @@ where
         // SAFETY: Map is not empty so at least one bucket must exist.
         let mut newest_entry = unsafe {
             let newest_bucket = self.map.bucket(self.newest.into_usize());
-            self.map.remove(newest_bucket)
+            self.map.remove(newest_bucket).0
         };
         debug_assert_eq!(newest_entry.newer, L::LinkType::MAX);
 
@@ -989,7 +987,7 @@ where
     unsafe fn remove_bucket(&mut self, bucket: Bucket<Entry<K, V, L::LinkType>>) -> Entry<K, V, L::LinkType> {
         self.assert_not_empty();
         let index = L::LinkType::from_usize(self.map.bucket_index(&bucket));
-        let mut entry = self.map.remove(bucket);
+        let mut entry = self.map.remove(bucket).0;
 
         if self.newest == index {
             self.newest = entry.older;
@@ -1244,11 +1242,7 @@ where
             // but we can force it to do it through 'reserve'. It's a hack, but it works.
             let extra_capacity = full_capacity_for_buckets(bucket_count) / 2 - guard.map.len();
             let hasher = &self.hasher;
-            guard.map.reserve(extra_capacity, |entry| {
-                let mut hasher = hasher.build_hasher();
-                entry.key.hash(&mut hasher);
-                hasher.finish()
-            });
+            guard.map.reserve(extra_capacity, |entry| hasher.hash_one(&entry.key));
 
             core::mem::forget(guard);
         }
@@ -1386,7 +1380,7 @@ where
             let mut iter = old_map.iter();
             while let Some(old_bucket) = iter.next() {
                 let old_index = old_map.bucket_index(&old_bucket);
-                let entry = old_map.remove(old_bucket);
+                let entry = old_map.remove(old_bucket).0;
                 let hash = self.hash_key(&entry.key);
 
                 let new_bucket = self.map.insert_no_grow(hash, entry);
@@ -1422,7 +1416,7 @@ where
     }
 
     /// An iterator over all of the elements in the most recently used order.
-    pub fn iter(&self) -> Iter<K, V, L> {
+    pub fn iter(&self) -> Iter<'_, K, V, L> {
         Iter {
             map: &self.map,
             newest: self.newest,
@@ -1432,7 +1426,7 @@ where
     }
 
     /// A mutable iterator over all of the elements in the most recently used order.
-    pub fn iter_mut(&mut self) -> IterMut<K, V, L> {
+    pub fn iter_mut(&mut self) -> IterMut<'_, K, V, L> {
         let newest = self.newest;
         let oldest = self.oldest;
         let remaining = self.len();
@@ -1447,7 +1441,7 @@ where
     /// Drains the map of all of its elements in the most recently used order.
     ///
     /// When the iterator is dropped the map will be automatically cleared.
-    pub fn drain(&mut self) -> Drain<K, V, L, S> {
+    pub fn drain(&mut self) -> Drain<'_, K, V, L, S> {
         Drain { map: self }
     }
 
@@ -2438,7 +2432,7 @@ mod tests {
         for n in 0..limit {
             lru.insert(n, n);
             assert_eq!(lru.len(), n + 1);
-            assert_eq!(lru.peek_oldest().unwrap(), (&0, &0), "failed at {}", n);
+            assert_eq!(lru.peek_oldest().unwrap(), (&0, &0), "failed at {n}");
             assert_eq!(lru.peek_newest().unwrap(), (&n, &n));
         }
 
@@ -2460,8 +2454,8 @@ mod tests {
 
         for n in 0..limit {
             lru.insert(n, ());
-            assert_eq!(lru.len(), n as usize + 1, "failed at {}", n);
-            assert_eq!(lru.peek_oldest().unwrap(), (&0, &()), "failed at {}", n);
+            assert_eq!(lru.len(), n as usize + 1, "failed at {n}");
+            assert_eq!(lru.peek_oldest().unwrap(), (&0, &()), "failed at {n}");
             assert_eq!(lru.peek_newest().unwrap(), (&n, &()));
         }
 
